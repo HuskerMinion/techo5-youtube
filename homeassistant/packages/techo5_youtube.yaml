@@ -1,0 +1,382 @@
+# techo5-youtube: YouTube on TECHO5 Echo Shows, by voice, with a picker of tiles.
+# Created by Stoney (stoney66); this version by HuskerMinion. MIT licensed.
+#
+# Goes in <config>/packages/ (configuration.yaml: homeassistant: packages: !include_dir_named packages),
+# with custom_templates/techo5_youtube.jinja and custom_sentences/en/techo5_youtube.yaml beside it.
+# Before use, replace (or run tools/configure.py, which does it for you):
+#   http://RESOLVER_HOST:8099   the resolver container's LAN address
+#   my_show                     the Show used when no Show was spoken to (its ESPHome name)
+#   yt-picker                   the picker dashboard's URL
+#   picker_timeout: 60          seconds the tiles stay up when nothing is picked
+
+rest_command:
+  techo5_yt_search:
+    url: "http://RESOLVER_HOST:8099/search?q={{ q | urlencode }}"
+    timeout: 90
+  techo5_yt_channel:
+    url: "http://RESOLVER_HOST:8099/channel?q={{ q | urlencode }}"
+    timeout: 90
+  techo5_yt_more:
+    url: "http://RESOLVER_HOST:8099/more?search={{ q | urlencode }}"
+    timeout: 90
+  techo5_yt_pick:
+    url: "http://RESOLVER_HOST:8099/pick?search={{ search | urlencode }}&n={{ n | int(0) }}"
+    timeout: 90
+  techo5_yt_next:
+    url: "http://RESOLVER_HOST:8099/next?search={{ search | urlencode }}"
+    timeout: 90
+
+input_text:
+  techo5_yt_node:
+    name: YouTube picker Show
+    max: 64
+  techo5_yt_search:
+    name: YouTube picker search
+    max: 32
+  techo5_yt_prev_mode:
+    name: YouTube picker saved Dashboard setting
+    max: 64
+  techo5_yt_prev_board:
+    name: YouTube picker saved Dashboard to show
+    max: 255
+
+input_boolean:
+  techo5_yt_picker_up:
+    name: YouTube picker up
+    icon: mdi:youtube
+
+script:
+  techo5_yt_show:
+    alias: "YouTube: search and show tiles"
+    description: Searches YouTube (or lists a channel's latest uploads) and puts the tiles up on a Show.
+    mode: restart
+    fields:
+      q:
+        description: What to search for, or the channel's name, @handle or address.
+        example: nasa launch
+        required: true
+        selector: { text: null }
+      kind:
+        description: search, channel, or more (the next results of the search in q, by its id)
+        example: search
+        selector: { select: { options: [search, channel, more] } }
+      node:
+        description: The Show's ESPHome name; empty for the one spoken to.
+        example: my_show
+        selector: { text: null }
+    sequence:
+      - variables:
+          node: >-
+            {% from 'techo5_youtube.jinja' import yt_node %}{{ node if node is defined and node else yt_node('my_show') }}
+          kind: "{{ kind if kind is defined and kind in ['search', 'channel', 'more'] else 'search' }}"
+          dash_url: yt-picker
+          picker_timeout: 60
+          drawn: Drawn on the device
+          mode_e: "select.{{ node }}_dashboard"
+          board_e: "select.{{ node }}_dashboard_to_show"
+          res: http://RESOLVER_HOST:8099
+      # Tiles up on another Show: put that one back first.
+      - if: "{{ is_state('input_boolean.techo5_yt_picker_up', 'on') and states('input_text.techo5_yt_node') != node }}"
+        then:
+          - action: script.techo5_yt_close
+      # Remember the Show's own dashboard settings once, to put them back afterwards.
+      - if: "{{ not is_state('input_boolean.techo5_yt_picker_up', 'on') }}"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.techo5_yt_prev_mode }
+            data: { value: "{{ states(mode_e) }}" }
+          - action: input_text.set_value
+            target: { entity_id: input_text.techo5_yt_prev_board }
+            data: { value: "{{ states(board_e)[:255] }}" }
+      - action: input_text.set_value
+        target: { entity_id: input_text.techo5_yt_node }
+        data: { value: "{{ node }}" }
+      # A "Searching ..." card once the voice reply is over, so the screen isn't just the clock.
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_loading }
+        data:
+          variables:
+            node: "{{ node }}"
+            url: "{{ res }}/loading?t={{ ('more' if kind == 'more' else q) | urlencode }}"
+            title: "{{ 'More results' if kind == 'more' else 'Searching ' ~ q }}"
+      - action: "rest_command.techo5_yt_{{ kind }}"
+        data: { q: "{{ q }}" }
+        response_variable: r
+        continue_on_error: true
+      - action: script.turn_off
+        target: { entity_id: script.techo5_yt_loading }
+      # No more results: say so and leave the tiles up, waiting again for a pick (this run replaced
+      # the one that was waiting).
+      - if: >-
+          {{ kind == 'more' and (r is not defined or r.status != 200 or r.content is not mapping
+             or r.content.search_id is not defined) }}
+        then:
+          - action: "esphome.{{ node }}_play_video"
+            continue_on_error: true
+            data:
+              title: YouTube
+              url: "{{ res }}/card?secs=4&t={{ 'No more results' | urlencode }}"
+          - wait_for_trigger:
+              - trigger: event
+                event_type: techo5_yt_done
+            timeout: "{{ picker_timeout }}"
+            continue_on_timeout: true
+          - if: "{{ wait.trigger is none }}"
+            then:
+              - action: script.techo5_yt_close
+          - stop: No more results
+      - if: "{{ r is not defined or r.status != 200 or r.content is not mapping or r.content.search_id is not defined }}"
+        then:
+          - action: "esphome.{{ node }}_play_video"
+            continue_on_error: true
+            data:
+              title: YouTube
+              url: >-
+                {{ res }}/card?secs=5&t={{ ((r.content.error if r is defined and r.content is mapping
+                   and 'kids mode' in (r.content.error | default('')) else 'Nothing found for ' ~ q))[:60] | urlencode }}
+          - action: script.techo5_yt_close
+          - stop: Nothing found
+      - action: input_text.set_value
+        target: { entity_id: input_text.techo5_yt_search }
+        data: { value: "{{ r.content.search_id }}" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.techo5_yt_picker_up }
+      - action: select.select_option
+        target: { entity_id: "{{ mode_e }}" }
+        data: { option: "{{ drawn }}" }
+      # Searches alternate between views a and b, so the Show changes view and fetches fresh tiles.
+      - action: "esphome.{{ node }}_dashboard_path"
+        data: { path: "{{ dash_url }}/{{ r.content.slot }}" }
+      - action: "esphome.{{ node }}_dashboard_show"
+      - delay: "00:00:01"
+      - action: "esphome.{{ node }}_stop_video"
+        continue_on_error: true
+      # Nothing picked in time: tiles down, the Show's own dashboard back.
+      - wait_for_trigger:
+          - trigger: event
+            event_type: techo5_yt_done
+        timeout: "{{ picker_timeout }}"
+        continue_on_timeout: true
+      - if: "{{ wait.trigger is none }}"
+        then:
+          - action: script.techo5_yt_close
+
+  techo5_yt_more:
+    alias: "YouTube: more results"
+    description: The next tiles of the search shown, on the same Show (the More button, "more results").
+    mode: single
+    sequence:
+      - condition: "{{ states('input_text.techo5_yt_search') not in ['', 'unknown', 'unavailable'] }}"
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_show }
+        data:
+          variables:
+            node: "{{ states('input_text.techo5_yt_node') }}"
+            kind: more
+            q: "{{ states('input_text.techo5_yt_search') }}"
+
+  techo5_yt_loading:
+    alias: "YouTube: loading card"
+    description: Shows a short card on the Show once the voice reply has finished.
+    mode: restart
+    fields:
+      node: { selector: { text: null } }
+      url: { selector: { text: null } }
+      title: { selector: { text: null } }
+    sequence:
+      - wait_template: >-
+          {{ states.assist_satellite | selectattr('state', 'in', ['processing', 'responding'])
+             | list | count == 0 }}
+        timeout: "00:00:15"
+        continue_on_timeout: true
+      - action: "esphome.{{ node }}_play_video"
+        continue_on_error: true
+        data: { title: "{{ title }}", url: "{{ url }}" }
+
+  techo5_yt_close:
+    alias: "YouTube: close the tiles"
+    description: Takes the tiles down and puts the Show's own dashboard settings back.
+    mode: queued
+    sequence:
+      - event: techo5_yt_done
+      - condition: state
+        entity_id: input_boolean.techo5_yt_picker_up
+        state: "on"
+      - variables:
+          node: "{{ states('input_text.techo5_yt_node') }}"
+          mode_e: "select.{{ node }}_dashboard"
+          board_e: "select.{{ node }}_dashboard_to_show"
+          prev_mode: "{{ states('input_text.techo5_yt_prev_mode') }}"
+          prev_board: "{{ states('input_text.techo5_yt_prev_board') }}"
+      - action: "esphome.{{ node }}_dashboard_hide"
+        continue_on_error: true
+      - if: "{{ prev_board in (state_attr(board_e, 'options') or []) }}"
+        then:
+          - action: select.select_option
+            target: { entity_id: "{{ board_e }}" }
+            data: { option: "{{ prev_board }}" }
+      - if: "{{ prev_mode in (state_attr(mode_e, 'options') or []) }}"
+        then:
+          - action: select.select_option
+            target: { entity_id: "{{ mode_e }}" }
+            data: { option: "{{ prev_mode }}" }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.techo5_yt_picker_up }
+
+  techo5_yt_pick:
+    alias: "YouTube: play a tile"
+    description: Plays result n of the search shown (a tile's tap, or "pick number 3").
+    mode: restart
+    fields:
+      n:
+        description: The tile, counting from 1.
+        example: 1
+        required: true
+        selector: { number: { min: 1, max: 12 } }
+      slot:
+        description: The picker view the tile is on (a or b); empty for the last search.
+        example: a
+        selector: { text: null }
+    sequence:
+      - variables:
+          node: "{{ states('input_text.techo5_yt_node') }}"
+          search: >-
+            {{ slot if slot is defined and slot in ['a', 'b'] else states('input_text.techo5_yt_search') }}
+      - action: script.techo5_yt_close
+      - action: script.techo5_yt_play
+        data:
+          node: "{{ node }}"
+          request: "pick"
+          search: "{{ search }}"
+          n: "{{ n | int(0) }}"
+
+  techo5_yt_next:
+    alias: "YouTube: next video"
+    description: Plays the result after the one played last, from the same search or channel.
+    mode: restart
+    fields:
+      node: { selector: { text: null } }
+    sequence:
+      - action: script.techo5_yt_play
+        data:
+          node: >-
+            {% from 'techo5_youtube.jinja' import yt_node %}{{ node if node is defined and node else yt_node('my_show') }}
+          request: "next"
+          search: "{{ states('input_text.techo5_yt_search') }}"
+          n: 0
+
+  techo5_yt_play:
+    alias: "YouTube: play (used by pick and next)"
+    mode: restart
+    fields:
+      node: { selector: { text: null } }
+      request: { selector: { select: { options: [pick, next] } } }
+      search: { selector: { text: null } }
+      n: { selector: { number: { min: 0, max: 12 } } }
+    sequence:
+      - variables:
+          res: http://RESOLVER_HOST:8099
+      - action: "esphome.{{ node }}_play_video"
+        continue_on_error: true
+        data:
+          title: Loading
+          url: "{{ res }}/loading?t=video"
+      - action: "rest_command.techo5_yt_{{ request }}"
+        data: { search: "{{ search }}", n: "{{ n }}" }
+        response_variable: r
+        continue_on_error: true
+      - if: "{{ r is not defined or r.status != 200 or r.content is not mapping or r.content.url is not defined }}"
+        then:
+          - action: "esphome.{{ node }}_play_video"
+            continue_on_error: true
+            data:
+              title: YouTube
+              url: >-
+                {{ res }}/card?secs=5&t={{ ((r.content.error if r is defined and r.content is mapping and r.content.error is defined else 'That video would not play') ~ '')[:60] | urlencode }}
+          - stop: YouTube play failed
+      - action: "esphome.{{ node }}_play_video"
+        data:
+          title: "{{ r.content.title }}"
+          url: "{{ r.content.url }}"
+
+intent_script:
+  TechoYoutubeSearch:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+          words: "{{ query | lower | trim }}"
+          is_channel: "{{ words is match('(the )?(youtube )?channel ') }}"
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_show }
+        data:
+          variables:
+            node: "{{ node }}"
+            kind: "{{ 'channel' if is_channel else 'search' }}"
+            q: "{{ words | regex_replace('^(the )?(youtube )?channel ', '') if is_channel else query }}"
+    speech:
+      text: "Looking on YouTube for {{ query }}"
+
+  TechoYoutubeChannel:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_show }
+        data:
+          variables: { node: "{{ node }}", kind: channel, q: "{{ channel }}" }
+    speech:
+      text: "Getting the latest from {{ channel }}"
+
+  TechoYoutubeNumber:
+    action:
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_pick }
+        data:
+          variables: { n: "{{ number | int(0) }}" }
+    speech:
+      text: "Playing number {{ number }}"
+
+  TechoYoutubeMore:
+    action:
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_more }
+    speech:
+      text: "More results"
+
+  TechoYoutubeNext:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+      - action: script.turn_on
+        target: { entity_id: script.techo5_yt_next }
+        data:
+          variables: { node: "{{ node }}" }
+    speech:
+      text: "Next video"
+
+  TechoYoutubeStop:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+      - action: "esphome.{{ node }}_stop_video"
+        continue_on_error: true
+    speech:
+      text: "Stopped"
+
+  TechoYoutubePause:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+      - action: "esphome.{{ node }}_pause_video"
+        continue_on_error: true
+    speech:
+      text: "Paused"
+
+  TechoYoutubeResume:
+    action:
+      - variables:
+          node: "{% from 'techo5_youtube.jinja' import yt_node %}{{ yt_node('my_show') }}"
+      - action: "esphome.{{ node }}_resume_video"
+        continue_on_error: true
+    speech:
+      text: "Resuming"

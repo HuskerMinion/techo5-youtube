@@ -1,0 +1,54 @@
+# techo5-youtube voice commands. Goes in <config>/custom_sentences/en/.
+# The actions are the intent_script entries in packages/techo5_youtube.yaml.
+language: "en"
+intents:
+  TechoYoutubeChannel:
+    data:
+      - sentences:
+          - "play [the] channel {channel} [on youtube]"
+          - "[show [me]] [the] latest from [the] channel {channel}"
+          - "youtube channel {channel}"
+  TechoYoutubeSearch:
+    data:
+      - sentences:
+          - "play youtube {query}"
+          - "play {query} on youtube"
+          - "youtube {query}"
+          - "search youtube for {query}"
+          - "find {query} on youtube"
+  TechoYoutubeNumber:
+    data:
+      - sentences:
+          - "(pick|choose) [number] {number}"
+          - "play (number|video [number]) {number}"
+  TechoYoutubeMore:
+    data:
+      - sentences:
+          - "more [youtube] (results|videos)"
+          - "next page [of (results|videos)]"
+  TechoYoutubeNext:
+    data:
+      - sentences:
+          - "[play] [the] next video"
+          - "skip [this] video"
+  TechoYoutubeStop:
+    data:
+      - sentences:
+          - "stop [the] video"
+  TechoYoutubePause:
+    data:
+      - sentences:
+          - "pause [the] video"
+  TechoYoutubeResume:
+    data:
+      - sentences:
+          - "(resume|continue|unpause) [the] video"
+lists:
+  query:
+    wildcard: true
+  channel:
+    wildcard: true
+  number:
+    range:
+      from: 1
+      to: 12

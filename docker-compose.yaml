@@ -1,0 +1,50 @@
+# docker compose up -d --build
+# Settings go in .env (copy .env.example). The port has no authentication: keep it on your LAN.
+services:
+  yt-resolver:
+    build: .
+    image: techo5-youtube:local
+    container_name: techo5-youtube
+    restart: unless-stopped
+    # A small init as PID 1: reaps what yt-dlp leaves behind when a stream ends, and passes on stop.
+    init: true
+    ports:
+      # Publish on the host's LAN address only (LAN_IP in .env), never on a port-forwarded one.
+      - "${LAN_IP:?set LAN_IP in .env to this machine's LAN address}:${PORT:-8099}:8099"
+    environment:
+      NRESULTS: ${NRESULTS:-6}
+      SHOW_DATES: ${SHOW_DATES:-1}
+      MAX_HEIGHT: ${MAX_HEIGHT:-720}
+      MERGE: ${MERGE:-0}
+      KIDS_MODE: ${KIDS_MODE:-0}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      ALLOW_NETS: ${ALLOW_NETS:-}
+      UPDATE_HOURS: ${UPDATE_HOURS:-24}
+      YTDLP_CHANNEL: ${YTDLP_CHANNEL:-stable}
+      YTDLP_VERSION: ${YTDLP_VERSION:-}
+      MAX_STREAMS: ${MAX_STREAMS:-3}
+      PLAYER_CLIENT: ${PLAYER_CLIENT:-mweb}
+      PREBUFFER_CHUNKS: ${PREBUFFER_CHUNKS:-4}
+      START_DELAY: ${START_DELAY:-2}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - yt-cache:/home/app/.cache
+      # Optional channel names: {"space": "https://www.youtube.com/@NASA"}
+      - ./config:/config:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPUS:-2}"
+          memory: ${MEMORY:-768M}
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  yt-cache:

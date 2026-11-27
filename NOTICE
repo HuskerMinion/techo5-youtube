@@ -1,0 +1,10 @@
+techo5-youtube
+
+Created by Stoney (stoney66), https://github.com/stoney66/techo5-yt-streamer, who gave permission
+for it to be taken further. This version by HuskerMinion.
+
+The MIT license in LICENSE covers both authors' work, with Stoney's agreement; his original
+repository carries no license file.
+
+Uses, at run time and not bundled in this repository: yt-dlp (Unlicense), FFmpeg (LGPL/GPL),
+Deno (MIT), Pillow (MIT-CMU), DejaVu fonts (Bitstream Vera license).

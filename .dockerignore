@@ -1,0 +1,8 @@
+.git
+.env
+build
+tests
+tools
+homeassistant
+config
+*.md

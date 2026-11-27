@@ -1,0 +1,18 @@
+{#- techo5-youtube: which Echo Show a request is for.
+
+    The Show that was spoken to: its assist satellite is "processing" while Home Assistant handles
+    the sentence (the voice request's device_id has not been reliable for this). Run from anywhere
+    else (a script, a dashboard), the Show that searched last; then the default.
+    Its device name, slugified, has to match its ESPHome actions: "Kitchen Show" ->
+    esphome.kitchen_show_play_video. Map a satellite to a different name in yt_names. -#}
+{%- macro yt_node(default='my_show') -%}
+  {%- set yt_names = {} -%}
+  {%- set sat = states.assist_satellite | selectattr('state', 'eq', 'processing')
+               | map(attribute='entity_id') | first | default('') -%}
+  {%- set last = states('input_text.techo5_yt_node') -%}
+  {%- if sat and sat in yt_names -%}{{ yt_names[sat] }}
+  {%- elif sat and device_attr(sat, 'name') -%}{{ device_attr(sat, 'name') | slugify }}
+  {%- elif last not in ['', 'unknown', 'unavailable'] -%}{{ last }}
+  {%- else -%}{{ default }}
+  {%- endif -%}
+{%- endmacro -%}
